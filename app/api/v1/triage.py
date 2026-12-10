@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from app.db.connection import get_db
 from app.db.models import ProntuarioDB
 from app.models.register import Prontuario
-from app.services.triage_engine import run_nini_triage, TriageResult
+from app.agents.Nini import TriageResult, run_nini_triage
 import uuid
 
 router = APIRouter(prefix="/triagem", tags=["Triagem"])
@@ -30,8 +30,10 @@ async def processar_triagem(
         
         novo_prontuario = ProntuarioDB(
             # Retornos da IA
-            diagnostico_ia=getattr(nini_result, "diagnostico", str(nini_result)),
-            classificacao_risco=getattr(nini_result, "classificacao_risco", "Indefinido"),
+            diagnostico_ia=nini_result.resumo_clinico,
+            classificacao_risco=nini_result.manchester_cor,
+            pontuacao_de_risco=nini_result.pontuacao_de_risco,
+            acao_recomendada=nini_result.acao_recomendada,
 
             # 1. Registro Paciente
             nome_completo=prontuario.registro.nome_completo,

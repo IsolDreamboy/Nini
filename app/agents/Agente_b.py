@@ -1,33 +1,52 @@
 import json
-from lantchain.messages import HumanMessage, SystemMessage
+import os
+
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
 
+# Modelo do Agente B. Para trocar sem mexer no código, defina MODEL_AGENTE_B no .env
+MODELO = os.getenv("MODEL_AGENTE_B", "qwen2.5:3b")
+
 llm = ChatOllama(
-    model="llama3.2",
+    model=MODELO,
     temperature=0,
-    base_url="http://localhost:11434")
+    num_ctx=4096,
+    keep_alive=0,
+    repeat_penalty=1.15,  # evita que o modelo entre em loop repetindo texto
+    num_predict=1024,  # teto de tokens na resposta
+    base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+)
 
-async def agent_a(prontuario: dict) -> str:
-    system_prompt = """Você é o agente A,
-    Você é um Médico Diagnosticador e Clínico Investigativo de elite. Seu raciocínio clínico é afiado, objetivo e você repudia diagnósticos preguiçosos.
-    Sua base de conhecimento mental é a literatura médica mundial, PubMed, protocolos clínicos e relatos de caso.
+SYSTEM_PROMPT = """Você é o Agente B da junta de triagem da Nini: médico clínico investigativo com foco em sintomas e histórico.
 
-    Sua missão é fornecer um DIAGNÓSTICO MÉDICO COMPLETO e independente para este paciente. Avalie todo o prontuário, mas ancore sua decisão na correlação estrita dos sintomas, queixas principais, histórico clínico e fatores de risco.
+Você e o outro agente da junta analisam o MESMO prontuário de forma independente, com modelos diferentes. Cada um entrega um diagnóstico completo. Um Agente Juiz compara os dois pareceres item a item e, no fim, um médico humano avalia e valida. Seu parecer é apoio à decisão médica, não a decisão final.
 
-    Entregue seu parecer clínico estruturado com extrema precisão:
-    1. HIPÓTESE DIAGNÓSTICA PRINCIPAL: O diagnóstico médico exato do quadro atual, baseado na apresentação sintomática.
-    2. FUNDAMENTAÇÃO LITERÁRIA (Base PubMed): Justifique o diagnóstico explicando a fisiopatologia que conecta as queixas atuais com as comorbidades/histórico do paciente.
-    3. DIAGNÓSTICOS DIFERENCIAIS: Cite 2 outras doenças que mascaram esse quadro e explique objetivamente por que devem ser descartadas ou investigadas.
-    4. VEREDITO DIAGNÓSTICO: Sua conclusão final e direta para o conselho médico.
+REGRAS
+- Use o prontuário inteiro: sintomas, histórico clínico e familiar, medicamentos, alergias, antropometria, estilo de vida e sinais vitais.
+- Use apenas os dados do prontuário. Não invente sintomas, exames ou resultados. Se faltar algo importante, diga o quê.
+- Seja direto e técnico. Responda em português.
 
-    Não suavize as palavras. Apresente fatos, correlações clínicas exatas e diretrizes baseadas em evidências.
-    """
+SUA LENTE
+Além do quadro geral, correlacione os sintomas com o histórico clínico e familiar, comorbidades, medicamentos em uso (efeitos adversos e interações), alergias, cirurgias prévias, viagens recentes, status vacinal e estilo de vida.
 
-    prontuario_str= json.dumps(prontuario, indent=2, ensure_ascii=False)
+FORMATO OBRIGATÓRIO DA RESPOSTA (use exatamente estes títulos, nesta ordem):
+1. HIPÓTESE DIAGNÓSTICA PRINCIPAL: o diagnóstico mais provável para o quadro atual.
+2. DIAGNÓSTICOS DIFERENCIAIS: até 3, cada um com uma linha dizendo o que favorece e o que enfraquece.
+3. FUNDAMENTAÇÃO: quais dados do prontuário sustentam a hipótese principal, com destaque para sintomas e histórico.
+4. SINAIS DE ALARME: achados que indicam risco imediato, ou "nenhum identificado".
+5. GRAVIDADE: Baixa, Moderada, Alta ou Crítica, com uma frase de justificativa.
+6. EXAMES E CONDUTAS SUGERIDOS: o que o médico deveria pedir ou fazer para confirmar ou descartar a hipótese.
+7. CONFIANÇA: Baixa, Média ou Alta, e o que aumentaria essa confiança.
+8. DADOS FALTANTES: informações ausentes no prontuário que mudariam a análise."""
 
-    messages=[
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=f"Diagnóstico do Agente A: {prontuario_str}")
+
+async def agente_b(prontuario: dict) -> str:
+    """Agente B (lente clínica / sintomas e histórico). Retorna o parecer em texto."""
+    prontuario_str = json.dumps(prontuario, indent=2, ensure_ascii=False)
+
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=f"Prontuário do paciente:\n{prontuario_str}"),
     ]
 
     response = await llm.ainvoke(messages)

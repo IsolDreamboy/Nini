@@ -1,0 +1,61 @@
+{
+  "registro": {
+    "nome_completo": "Paciente Teste da Silva",
+    "nome_social": null,
+    "cpf": "12345678909",
+    "rg": "123456789",
+    "data_de_nascimento": "1958-04-12",
+    "sexo_biologico": "Masculino",
+    "etnia": "Parda",
+    "email": "paciente.teste@exemplo.com",
+    "telefone": "41999990000",
+    "cep": "80000000",
+    "complemento_cep": null,
+    "regiao": "Sul",
+    "uf": "PR",
+    "municipio": "Curitiba",
+    "historico_de_deslocamento": "Nenhum deslocamento recente"
+  },
+  "triagem": {
+    "alergias": ["Dipirona"],
+    "diabetes": true,
+    "doencas_geneticas": null,
+    "historico_familiar": "Pai com infarto aos 60 anos",
+    "historico_clinico_geral": "Hipertenso e diabético tipo 2 há 10 anos, DPOC leve",
+    "medicamento_em_uso": ["Metformina 850mg", "Losartana 50mg"],
+    "cirurgia_previas": ["Apendicectomia"],
+    "status_vacinal": "Gripe e COVID em dia; pneumocócica não tomou",
+    "grupo_de_risco": true,
+    "historico_de_viagens_recente": null
+  },
+  "antropometria": {
+    "peso": 88,
+    "altura": 1.72,
+    "tipo_sanguineo": "O",
+    "fator_rh": "+"
+  },
+  "sinais_vitais": {
+    "frequencia_cardiaca": 112,
+    "pressao_arterial": "100/60",
+    "saturacao_de_oxigenio": 91,
+    "temperatura_corporal": 38.7,
+    "glicemia": 210
+  },
+  "estilo_de_vida": {
+    "fumante": true,
+    "alcoolico": false,
+    "atividades_fisicas": "Sedentário",
+    "habitos_alimentares": "Alimentação rica em ultraprocessados",
+    "dados_demograficos": "Aposentado, mora com a esposa",
+    "ocupacao_profissional": "Aposentado (ex-motorista)"
+  },
+  "sintomas": {
+    "sintomas": [
+      "Tosse com catarro amarelado há 4 dias",
+      "Febre",
+      "Falta de ar aos pequenos esforços",
+      "Dor no lado direito do peito ao respirar",
+      "Cansaço"
+    ]
+  }
+}

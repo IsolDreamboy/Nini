@@ -1,15 +1,14 @@
+import os
 import json
+import time
 import asyncio
 from pydantic import BaseModel, Field
-from langchain.messages import HumanMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
-from app.config.settings import settings
-
-
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_ollama import ChatOllama
 #outros agentes
 
-from app.agents.AgenteA import agente_a
-from app.agents.AgenteB import agente_b
+from app.agents.Agente_a import agente_a
+from app.agents.Agente_b import agente_b
 from app.agents.judge import mesclar_analises
 
 class TriageResult(BaseModel):
@@ -18,7 +17,15 @@ class TriageResult(BaseModel):
     resumo_clinico: str = Field(description= "Resumo clínico final consubstanciado")
     acao_recomendada: str = Field(description="Conduta médica recomendada (ex: Encaminhamento para Sala Vermelha)")
 
-llm = ChatGoogleGenerativeAI(model=settings.MODEL_PRO)
+llm = ChatOllama(
+    model=os.getenv("MODEL_NINI", "gemma3:4b"),
+    temperature=0,
+    num_ctx=8192,  # recebe prontuário + parecer do juiz, precisa de mais contexto
+    keep_alive=0,
+    repeat_penalty=1.15,  # evita que o modelo entre em loop repetindo texto
+    num_predict=512,  # teto de tokens na resposta
+    base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+)
 nini_final_agent = llm.with_structured_output(TriageResult)
 
 
@@ -27,21 +34,36 @@ async def run_nini_triage(prontuario: dict, paciente_id: str = None) -> TriageRe
     """
     Orquestrador da pipe Multi-Agente da Nini:
     1. Recebe o prontuário validado da API.
-    2. Executa os agentes MIMIC e PubMed em paralelo.
+    2. Executa os agentes A e B em sequência.
     3. Envia os pareceres ao Agente Juiz para mesclagem e validação.
     4. Nini gera a decisão clínica final formatada.
     """
 
-    diagnostico_a,diagnostico_b = await asyncio.gather(
-        agente_a.run(prontuario),
-        agente_b.run(prontuario)
-    )
+    # O padrão, usar quando tiver mais RAM/GPU (carrega os dois modelos ao mesmo tempo)
+    # diagnostico_a, diagnostico_b = await asyncio.gather(
+    #     agente_a(prontuario),
+    #     agente_b(prontuario),
+    # )
 
+    # Sequencial, um modelo carregado por vez (8 GB só)
+    inicio = time.perf_counter()
+    print("\n>>> Triagem iniciada", flush=True)
+
+    t = time.perf_counter()
+    diagnostico_a = await agente_a(prontuario)
+    print(f"\n===== AGENTE A ({time.perf_counter() - t:.0f}s) =====\n{diagnostico_a}", flush=True)
+
+    t = time.perf_counter()
+    diagnostico_b = await agente_b(prontuario)
+    print(f"\n===== AGENTE B ({time.perf_counter() - t:.0f}s) =====\n{diagnostico_b}", flush=True)
+
+    t = time.perf_counter()
     diagnostico_juiz = await mesclar_analises(
         prontuario=prontuario,
         diagnostico_a=diagnostico_a,
         diagnostico_b=diagnostico_b
     )
+    print(f"\n===== JUIZ ({time.perf_counter() - t:.0f}s) =====\n{diagnostico_juiz}", flush=True)
 
 
     system_prompt= f"""Você é a Nini, IA Chefe de Triagem Médica e Responsável pelo Atendimento Clínico.
@@ -58,5 +80,9 @@ async def run_nini_triage(prontuario: dict, paciente_id: str = None) -> TriageRe
     prontuario_str = json.dumps(prontuario, indent=2, ensure_ascii=False)
     mensagem_usuario = HumanMessage(content=f"Prontuário do Paciente: {prontuario_str}")
 
-    resultado_final = await nini_final_agent.ainvoke([system_prompt, mensagem_usuario])
+    t = time.perf_counter()
+    resultado_final = await nini_final_agent.ainvoke([SystemMessage(content=system_prompt), mensagem_usuario])
+    print(f"\n===== NINI ({time.perf_counter() - t:.0f}s) =====\n{resultado_final}", flush=True)
+    print(f"\n>>> Triagem concluída em {time.perf_counter() - inicio:.0f}s\n", flush=True)
+
     return resultado_final

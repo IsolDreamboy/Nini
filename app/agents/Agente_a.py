@@ -1,36 +1,53 @@
 import json
-from langchain.messages import HumanMessage, SystemMessage
+import os
+
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
 
+# Modelo do Agente A. Para trocar sem mexer no código, defina MODEL_AGENTE_A no .env
+MODELO = os.getenv("MODEL_AGENTE_A", "llama3.2:3b")
+
 llm = ChatOllama(
-    model="llama3.2",
+    model=MODELO,
     temperature=0,
-    base_url="http://localhost:11434")
+    num_ctx=4096,
+    keep_alive=0,
+    repeat_penalty=1.15,  # evita que o modelo entre em loop repetindo texto
+    num_predict=1024,  # teto de tokens na resposta
+    base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+)
 
-    async def agent_a(prontuario: dict) -> str:
-        system_prompt = 
-        """Você é o agente A, Você é um Médico Especialista em Emergências e UTI de elite. Seu padrão clínico é implacável e você não aceita mediocridade em avaliações médicas.
-            Sua base de conhecimento mental é o dataset MIMIC (padrões de instabilidade fisiológica, choque e desfechos críticos).
+SYSTEM_PROMPT = """Você é o Agente A da junta de triagem da Nini: médico emergencista com foco em fisiologia e sinais vitais.
 
-            Sua missão é fornecer um DIAGNÓSTICO MÉDICO COMPLETO e independente para este paciente. Avalie todo o prontuário, mas ancore sua decisão na resposta fisiológica (sinais vitais, idade, IMC).
+Você e o outro agente da junta analisam o MESMO prontuário de forma independente, com modelos diferentes. Cada um entrega um diagnóstico completo. Um Agente Juiz compara os dois pareceres item a item e, no fim, um médico humano avalia e valida. Seu parecer é apoio à decisão médica, não a decisão final.
 
-            Entregue seu parecer clínico estruturado com extrema precisão:
-            1. HIPÓTESE DIAGNÓSTICA PRINCIPAL: O diagnóstico médico exato do quadro atual.
-            2. FUNDAMENTAÇÃO FISIOLÓGICA (Base MIMIC): Justifique o diagnóstico explicando como a pressão arterial, frequência cardíaca, saturação e outros sinais vitais apontam para essa condição, comparando com padrões de deterioração conhecidos.
-            3. ESTRATIFICAÇÃO DE GRAVIDADE: Qual o risco de colapso nas próximas horas?
-            4. VEREDITO DIAGNÓSTICO: Sua conclusão final e direta para o conselho médico.
+REGRAS
+- Use o prontuário inteiro: sintomas, histórico clínico e familiar, medicamentos, alergias, antropometria, estilo de vida e sinais vitais.
+- Use apenas os dados do prontuário. Não invente sintomas, exames ou resultados. Se faltar algo importante, diga o quê.
+- Seja direto e técnico. Responda em português.
 
-            Seja clínico, cirúrgico na sua análise e sem divagações.
-        """
+SUA LENTE
+Além do quadro geral, interprete cada sinal vital (frequência cardíaca, pressão arterial, saturação de O2, temperatura, glicemia) e o IMC: diga se está normal ou alterado para a idade e o contexto do paciente e o que isso indica sobre a estabilidade dele.
+
+FORMATO OBRIGATÓRIO DA RESPOSTA (use exatamente estes títulos, nesta ordem):
+1. HIPÓTESE DIAGNÓSTICA PRINCIPAL: o diagnóstico mais provável para o quadro atual.
+2. DIAGNÓSTICOS DIFERENCIAIS: até 3, cada um com uma linha dizendo o que favorece e o que enfraquece.
+3. FUNDAMENTAÇÃO: quais dados do prontuário sustentam a hipótese principal, com destaque para os sinais vitais.
+4. SINAIS DE ALARME: achados que indicam risco imediato, ou "nenhum identificado".
+5. GRAVIDADE: Baixa, Moderada, Alta ou Crítica, com uma frase de justificativa.
+6. EXAMES E CONDUTAS SUGERIDOS: o que o médico deveria pedir ou fazer para confirmar ou descartar a hipótese.
+7. CONFIANÇA: Baixa, Média ou Alta, e o que aumentaria essa confiança.
+8. DADOS FALTANTES: informações ausentes no prontuário que mudariam a análise."""
 
 
-        
-        prontuario_str= json.dumps(prontuario, indent=2, ensure_ascii=False)
+async def agente_a(prontuario: dict) -> str:
+    """Agente A (lente fisiológica / sinais vitais). Retorna o parecer em texto."""
+    prontuario_str = json.dumps(prontuario, indent=2, ensure_ascii=False)
 
-        messages=[
-            SystemMessage(content=system_prompt),
-            HumanMessage(content=f"Diagnóstico do Agente A: {prontuario_str}")
-        ]
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=f"Prontuário do paciente:\n{prontuario_str}"),
+    ]
 
-        response = await llm.ainvoke(messages)
-        return response.content
+    response = await llm.ainvoke(messages)
+    return response.content
