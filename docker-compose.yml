@@ -3,9 +3,9 @@ services:
     image: pgvector/pgvector:pg16
     container_name: nini_db
     environment:
-      POSTGRES_USER: isol
-      POSTGRES_PASSWORD: isol123
-      POSTGRES_DB: triagem_db
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
     ports:
       - "5433:5432"
     volumes:

@@ -28,12 +28,19 @@ Pontos levantados durante a revisão, para revisitar depois que o pipeline estiv
 - [ ] Trocar os `print` de acompanhamento por `logging` (com nível e horário), para dar para ligar/desligar sem mexer no código.
 
 ## Limpeza
-- [ ] Existem dois `main.py` (raiz e `app/main.py`). Decidir qual fica.
-- [ ] `app/services/triage_engine.py` (versão antiga com Gemini) não é mais usado. Apagar ou arquivar.
-- [ ] `app/config/settings.py` exige `GEMINI_API_KEY` e `GROQ_API_KEY`. Se Gemini/Groq não forem mais usados, simplificar.
-- [ ] `app/core_ia/train.py`: erro de sintaxe em `torch.cuda.is.available()` (o certo é `torch.cuda.is_available()`). E o treino atual (DistilBERT no PubMedQA, sim/não/talvez) não serve para diagnóstico. Rever a abordagem.
+- [x] Usuário e senha do banco estão fixos no `connection.py` e no `docker-compose.yml`: mover para o `.env`.
+- [x] Dependências sem uso no `pyproject.toml`: `langchain-google-genai`, `langchain-groq`, `langchain-openai`, `docker`; e dois drivers do Postgres (`psycopg2-binary` e `psycopg`), sendo que só o `psycopg` (v3) é usado.
+- [x] `package.json` na raiz com dependências do front (Tailwind, React Query, axios): elas pertencem ao `triage-frontend/`.
+- [x] Arquivos vazios: `schemas/medical_schemas.py`, `app/core_ia/model_loader.py`; pasta `src/nini` (fora do git).
+- [x] Existem dois `main.py` (raiz e `app/main.py`). Decidir qual fica.
+- [x] `app/services/triage_engine.py` (versão antiga com Gemini) não é mais usado. Apagar ou arquivar.
+- [x] `app/config/settings.py` exige `GEMINI_API_KEY` e `GROQ_API_KEY`. Se Gemini/Groq não forem mais usados, simplificar.
+- [x] `app/core_ia/train.py`: erro de sintaxe em `torch.cuda.is.available()` (o certo é `torch.cuda.is_available()`). E o treino atual (DistilBERT no PubMedQA, sim/não/talvez) não serve para diagnóstico. Rever a abordagem.
 
 ## Front (`triage-frontend`)
+- [x] `package.json` do front estava sem `react`, `vite`, `typescript` etc. (só funcionava pelo `node_modules` local). Corrigido; `npm run build` passa.
+- [ ] O front chama `localhost:8019`: subir a API com `--port 8019` (como no README) ou ler a URL de uma variável do Vite (`VITE_API_URL`).
+- [ ] `src/types/triage.ts` tem tipos antigos (`nivelDeUrgencia`, `pontoDeRisco`...) que não batem com a API atual.
 - [ ] Tela de validação do médico (ver os pareceres e aprovar ou corrigir a classificação).
 
 ## Desempenho
@@ -46,10 +53,23 @@ Pontos levantados durante a revisão, para revisitar depois que o pipeline estiv
 - [ ] Processar a triagem em segundo plano: a API devolve um ID na hora e o front consulta o resultado depois, em vez de a requisição ficar minutos esperando.
 
 ## Documentação
+- [ ] README completo: o que é a Nini, arquitetura (A → B → juiz → Nini → médico), pré-requisitos (Docker, uv, Ollama + `ollama pull` dos 3 modelos), como rodar API e front, e limitações.
+- [ ] Mensagens de commit descritivas (evitar "fg", "Alters", "Alterações cruciais").
+
+## Testes
+- [ ] Testes automatizados (pytest): validação do `Prontuario`, cálculo do IMC, regras de piso do Manchester, e a API com os agentes simulados (sem chamar o Ollama).
 - [ ] README: seção "Como acompanhar uma triagem" (logs de cada agente no terminal) e tempos medidos por etapa.
 
 ## Treino e avaliação dos modelos
 - [ ] Montar um conjunto de avaliação: 20 a 30 casos de prontuário com cor de Manchester e hipótese esperadas, validados pelo sócio biomédico. Rodar antes e depois de cada mudança para medir se melhorou.
 - [ ] RAG com o Protocolo de Manchester e diretrizes clínicas usando o pgvector (a imagem do Docker já é `pgvector/pgvector`).
 - [ ] Fine-tuning (QLoRA) só depois do conjunto de avaliação: com casos de triagem no formato prontuário → parecer → cor, em português, revisados pelo sócio. Precisa de GPU (ex.: Colab ou Kaggle), exportando para GGUF no Ollama.
+- [ ] Fase 7 — Rede em PyTorch (roda em CPU): treinar com o dataset público de triagem da Yale (sinais vitais, idade, queixa → nível ESI) e comparar com os LLMs da Nini no conjunto de avaliação. Conferir a licença do dataset antes de usar no produto; ESI ≠ Manchester (mapear e documentar).
+- [ ] Fase 8 — Fine-tuning QLoRA (GPU grátis no Kaggle/Colab): transformar linhas do dataset em texto de prontuário → nível, treinar qwen ou llama, exportar para o Ollama e medir de novo.
+
+## Arquitetura
+- [ ] Decidir o LangGraph: migrar o fluxo A → B → juiz → Nini → médico para um grafo (com pausa para aprovação do médico) ou assumir o código atual (funções `async` em sequência) e tirar o LangGraph do plano/README.
+
+## Projeto 2 (detector de frustração)
+- [ ] Ligar o `triage-frontend` à API atual (porta e tipos) — pré-requisito para gravar sessões e detectar frustração.
 
