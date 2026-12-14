@@ -1,430 +1,522 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
+import { Campo } from './components/Campo';
+import { FaixaPaciente } from './components/FaixaPaciente';
+import { Resultado } from './components/Resultado';
+import { Secao } from './components/Secao';
+import type { Situacao } from './components/Secao';
+import { SinalVital } from './components/SinalVital';
+import { estiloInput, estiloMarcacao } from './components/estilos';
+import { irParaCampo, listarAchados } from './lib/achados';
+import { ErroDeValidacao, processarTriagem } from './lib/api';
+import { CAMPO_DA_API, FORMULARIO_VAZIO, PACIENTE_EXEMPLO, calcularImc, paraProntuario } from './lib/formulario';
+import type { Formulario } from './lib/formulario';
+import { avaliarFc, avaliarGlicemia, avaliarPa, avaliarSpo2, avaliarTemperatura } from './lib/sinaisVitais';
+import type { ResultadoTriagem } from './lib/tipos';
 
-// Tipagem da resposta retornada pelo FastAPI
-interface ResultadoNini {
-  paciente_id: string;
-  status: string;
-  triage_result: {
-    manchester_cor: string;
-    pontuacao_de_risco: number;
-    resumo_clinico: string;
-    acao_recomendada: string;
-  };
-}
+type CampoTexto = { [K in keyof Formulario]: Formulario[K] extends string ? K : never }[keyof Formulario];
+type CampoMarcacao = { [K in keyof Formulario]: Formulario[K] extends boolean ? K : never }[keyof Formulario];
+type Erros = Partial<Record<keyof Formulario, string>>;
 
-export const ComponenteTriagem = () => {
+// Nome de cada campo no resumo de erros
+const ROTULOS: Partial<Record<keyof Formulario, string>> = {
+  sintomas: 'Queixas e sintomas',
+  frequencia_cardiaca: 'Frequência cardíaca',
+  pressao_arterial: 'Pressão arterial',
+  saturacao_de_oxigenio: 'Saturação de O₂',
+  temperatura_corporal: 'Temperatura',
+  glicemia: 'Glicemia',
+  nome_completo: 'Nome completo',
+  cpf: 'CPF',
+  rg: 'RG',
+  data_de_nascimento: 'Data de nascimento',
+  email: 'E-mail',
+  telefone: 'Telefone',
+  cep: 'CEP',
+  uf: 'UF',
+  municipio: 'Município',
+  peso: 'Peso',
+  altura: 'Altura',
+};
+
+// Seções do registro e os campos obrigatórios de cada uma
+const SECOES: { id: string; titulo: string; obrigatorios: (keyof Formulario)[] }[] = [
+  { id: 'sec-sinais', titulo: 'Sinais vitais', obrigatorios: ['pressao_arterial', 'frequencia_cardiaca', 'saturacao_de_oxigenio', 'temperatura_corporal', 'glicemia'] },
+  { id: 'sec-queixa', titulo: 'Queixa', obrigatorios: ['sintomas'] },
+  { id: 'sec-paciente', titulo: 'Identificação', obrigatorios: ['nome_completo', 'data_de_nascimento', 'cpf'] },
+  { id: 'sec-historico', titulo: 'Histórico clínico', obrigatorios: [] },
+  { id: 'sec-corpo', titulo: 'Corpo e hábitos', obrigatorios: ['peso', 'altura'] },
+];
+
+// Etapas da Nini, com o tempo médio medido nos testes locais (CPU)
+const ETAPAS = [
+  { nome: 'Agente A analisa o prontuário', media: '3 min' },
+  { nome: 'Agente B analisa o prontuário', media: '2 min' },
+  { nome: 'Juiz compara os dois pareceres', media: '4 a 5 min' },
+  { nome: 'Nini classifica e aplica o piso de segurança', media: '2 a 3 min' },
+];
+
+const formatarTempo = (segundos: number) =>
+  `${String(Math.floor(segundos / 60)).padStart(2, '0')}:${String(segundos % 60).padStart(2, '0')}`;
+
+export default function App() {
+  const [form, setForm] = useState<Formulario>(FORMULARIO_VAZIO);
+  const [erros, setErros] = useState<Erros>({});
+  const [erroGeral, setErroGeral] = useState<string | null>(null);
   const [carregando, setCarregando] = useState(false);
-  const [resultado, setResultado] = useState<ResultadoNini | null>(null);
-  const [erro, setErro] = useState<string | null>(null);
+  const [segundos, setSegundos] = useState(0);
+  const [resultado, setResultado] = useState<ResultadoTriagem | null>(null);
+  const problemaRef = useRef<HTMLDivElement>(null);
+  const painelRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
-  // Estado zerado para preenchimento manual real com TODOS os campos do backend
-  const [dadosFormulario, setDadosFormulario] = useState({
-    registro: {
-      nome_completo: "",
-      nome_social: "",
-      cpf: "",
-      rg: "",
-      data_de_nascimento: "",
-      sexo_biologico: "Masculino",
-      etnia: "Não Informada",
-      email: "",
-      telefone: "",
-      cep: "",
-      complemento_cep: "",
-      regiao: "Sul",
-      uf: "PR",
-      municipio: "",
-      historico_de_deslocamento: "Nenhum"
-    },
-    triagem: {
-      alergias: [] as string[],
-      diabetes: false,
-      doencas_geneticas: "Nenhuma",
-      historico_familiar: "Nenhum",
-      historico_clinico_geral: "Sem comorbidades prévias",
-      medicamento_em_uso: [] as string[],
-      cirurgia_previas: [] as string[],
-      status_vacinal: "Em dia",
-      grupo_de_risco: false,
-      historico_de_viagens_recente: "Nenhuma"
-    },
-    antropometria: {
-      peso: 70.0,
-      altura: 1.75,
-      imc: 24.2,
-      tipo_sanguineo: "O",
-      fator_rh: "+"
-    },
-    estilo_de_vida: {
-      fumante: false,
-      alcoolico: false,
-      atividades_fisicas: "Nenhuma",
-      habitos_alimentares: "Regulares",
-      dados_demograficos: "Urbano",
-      ocupacao_profissional: "Não informada"
-    },
-    sinais_vitais: {
-      frequencia_cardiaca: 80,
-      pressao_arterial: "120/80",
-      saturacao_de_oxigenio: 98,
-      temperatura_corporal: 36.5,
-      glicemia: 90
-    },
-    sintomas: {
-      sintomas: [] as string[]
+  // Cronômetro enquanto a triagem roda
+  useEffect(() => {
+    if (!carregando) return;
+    setSegundos(0);
+    const intervalo = setInterval(() => setSegundos((s) => s + 1), 1000);
+    return () => clearInterval(intervalo);
+  }, [carregando]);
+
+  function atualizar<K extends keyof Formulario>(campo: K, valor: Formulario[K]) {
+    setForm((atual) => ({ ...atual, [campo]: valor }));
+    if (erros[campo]) {
+      setErros((atuais) => {
+        const novos = { ...atuais };
+        delete novos[campo];
+        return novos;
+      });
     }
+  }
+
+  // Liga um input de texto ao estado: valor, onChange e acessibilidade dos erros
+  const texto = (campo: CampoTexto) => ({
+    id: campo,
+    name: campo,
+    value: form[campo],
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => atualizar(campo, e.target.value),
+    'aria-invalid': erros[campo] ? true : undefined,
+    'aria-describedby': erros[campo] ? `${campo}-erro` : undefined,
+    className: estiloInput,
   });
 
- 
-  const [sintomasInput, setSintomasInput] = useState("");
-  const [alergiasInput, setAlergiasInput] = useState("");
-  const [medicamentosInput, setMedicamentosInput] = useState("");
-  const [cirurgiasInput, setCirurgiasInput] = useState("");
+  const marcacao = (campo: CampoMarcacao) => ({
+    id: campo,
+    name: campo,
+    type: 'checkbox' as const,
+    checked: form[campo],
+    onChange: (e: ChangeEvent<HTMLInputElement>) => atualizar(campo, e.target.checked),
+    className: estiloMarcacao,
+  });
 
-  
-  useEffect(() => {
-    if (dadosFormulario.antropometria.peso > 0 && dadosFormulario.antropometria.altura > 0) {
-      const imcCalc = dadosFormulario.antropometria.peso / (dadosFormulario.antropometria.altura * dadosFormulario.antropometria.altura);
-      setDadosFormulario(prev => ({
-        ...prev,
-        antropometria: { ...prev.antropometria, imc: parseFloat(imcCalc.toFixed(2)) }
-      }));
-    }
-  }, [dadosFormulario.antropometria.peso, dadosFormulario.antropometria.altura]);
-
-  const submeterProntuario = async (e: React.FormEvent) => {
-    e.preventDefault();
+  async function enviar(evento: FormEvent) {
+    evento.preventDefault();
     setCarregando(true);
     setResultado(null);
-    setErro(null);
-
-    // Converte os textos com vírgula para arrays reais e formata os dados
-    const payloadFormatado = {
-      ...dadosFormulario,
-      registro: {
-        ...dadosFormulario.registro,
-        email: dadosFormulario.registro.email.trim() || "paciente@exemplo.com"
-      },
-      sintomas: {
-        sintomas: sintomasInput.split(',').map(s => s.trim()).filter(Boolean)
-      },
-      triagem: {
-        ...dadosFormulario.triagem,
-        alergias: alergiasInput.split(',').map(a => a.trim()).filter(Boolean),
-        medicamento_em_uso: medicamentosInput.split(',').map(m => m.trim()).filter(Boolean),
-        cirurgia_previas: cirurgiasInput.split(',').map(c => c.trim()).filter(Boolean)
-      }
-    };
+    setErros({});
+    setErroGeral(null);
+    painelRef.current?.focus();
 
     try {
-      const response = await fetch('http://localhost:8019/api/v1/triagem/processar', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payloadFormatado),
-      });
-
-      if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData.detail || 'Erro ao processar a triagem no backend.');
+      setResultado(await processarTriagem(paraProntuario(form)));
+      painelRef.current?.focus();
+    } catch (erro) {
+      if (erro instanceof ErroDeValidacao) {
+        const porCampo: Erros = {};
+        const semCampo: string[] = [];
+        for (const [caminho, mensagem] of Object.entries(erro.campos)) {
+          const campo = CAMPO_DA_API[caminho];
+          if (campo) porCampo[campo] = mensagem;
+          else semCampo.push(`${caminho}: ${mensagem}`);
+        }
+        setErros(porCampo);
+        setErroGeral(semCampo.length ? semCampo.join('; ') : null);
+      } else {
+        setErroGeral(erro instanceof Error ? erro.message : 'Erro desconhecido ao registrar.');
       }
-
-      const data: ResultadoNini = await response.json();
-      setResultado(data);
-    } catch (err: any) {
-      setErro(err.message || 'Erro de conexão com o servidor.');
+      requestAnimationFrame(() => {
+        problemaRef.current?.scrollIntoView({ block: 'start' });
+        problemaRef.current?.focus({ preventScroll: true });
+      });
     } finally {
       setCarregando(false);
     }
-  };
+  }
 
-  const getCorBadge = (cor: string) => {
-    switch (cor?.toLowerCase()) {
-      case 'vermelho': return 'bg-red-600 text-white';
-      case 'laranja': return 'bg-orange-500 text-white';
-      case 'amarelo': return 'bg-yellow-400 text-gray-900';
-      case 'verde': return 'bg-green-600 text-white';
-      case 'azul': return 'bg-blue-600 text-white';
-      default: return 'bg-gray-600 text-white';
+  function novoRegistro() {
+    setForm(FORMULARIO_VAZIO);
+    setResultado(null);
+    setErros({});
+    setErroGeral(null);
+    window.scrollTo({ top: 0 });
+  }
+
+  // Ctrl + Enter registra de qualquer campo
+  function atalho(evento: KeyboardEvent<HTMLFormElement>) {
+    if (evento.ctrlKey && evento.key === 'Enter') {
+      evento.preventDefault();
+      formRef.current?.requestSubmit();
     }
-  };
+  }
+
+  const imc = calcularImc(form.peso, form.altura);
+  const achados = listarAchados(form);
+  const listaDeErros = Object.entries(erros) as [keyof Formulario, string][];
+  const temProblema = listaDeErros.length > 0 || erroGeral !== null;
+  const bloqueado = carregando || resultado !== null;
+
+  const situacoes = SECOES.map((s) => {
+    const comErro = s.obrigatorios.filter((c) => erros[c]).length + (s.id === 'sec-paciente' ? listaDeErros.filter(([c]) => ['rg', 'email', 'telefone', 'cep', 'uf', 'municipio'].includes(c)).length : 0);
+    const faltando = s.obrigatorios.filter((c) => String(form[c]).trim() === '').length;
+    const situacao: Situacao =
+      comErro > 0 ? { tipo: 'erro', quantos: comErro }
+      : s.obrigatorios.length === 0 ? { tipo: 'opcional' }
+      : faltando > 0 ? { tipo: 'faltando', quantos: faltando }
+      : { tipo: 'completo' };
+    return { ...s, situacao };
+  });
+  const situacaoDe = (id: string) => situacoes.find((s) => s.id === id)!.situacao;
+  const totalFaltando = situacoes.reduce((soma, s) => soma + (s.situacao.tipo === 'faltando' ? s.situacao.quantos : 0), 0);
 
   return (
-    <div className="min-h-screen bg-gray-100 p-6 flex flex-col items-center">
-      <div className="max-w-6xl w-full bg-white rounded-xl shadow-lg p-8 space-y-6">
-        <header className="border-b pb-4 flex justify-between items-end">
-          <div>
-            <h1 className="text-3xl font-bold text-gray-800">Prontuário de Triagem Médica — Nini AI</h1>
-            <p className="text-sm text-gray-500 mt-1">Preencha todos os parâmetros clínicos para análise do LangGraph.</p>
-          </div>
-        </header>
+    <div className="min-h-screen">
+      <a href="#registro" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-destaque focus:px-4 focus:py-2 focus:font-semibold">
+        Pular para o registro
+      </a>
 
-        <form onSubmit={submeterProntuario} className="space-y-6">
-          {/* SEÇÃO 1: IDENTIFICAÇÃO E DEMOGRAFIA */}
-          <div className="bg-gray-50 p-5 rounded-lg border border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-700 mb-4 border-b pb-2">1. Dados de Identificação (Registro)</h2>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-sm">
-              <div className="md:col-span-2">
-                <label className="block text-gray-600 font-medium">Nome Completo</label>
-                <input type="text" required value={dadosFormulario.registro.nome_completo} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, nome_completo: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-gray-600 font-medium">Nome Social</label>
-                <input type="text" value={dadosFormulario.registro.nome_social} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, nome_social: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              
-              <div>
-                <label className="block text-gray-600 font-medium">CPF</label>
-                <input type="text" required value={dadosFormulario.registro.cpf} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, cpf: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">RG</label>
-                <input type="text" required value={dadosFormulario.registro.rg} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, rg: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Data de Nascimento</label>
-                <input type="date" required value={dadosFormulario.registro.data_de_nascimento} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, data_de_nascimento: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Etnia</label>
-                <select value={dadosFormulario.registro.etnia} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, etnia: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1">
-                  <option value="Não Informada">Não Informada</option>
-                  <option value="Branca">Branca</option>
-                  <option value="Preta">Preta</option>
-                  <option value="Parda">Parda</option>
-                  <option value="Amarela">Amarela</option>
-                  <option value="Indígena">Indígena</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-gray-600 font-medium">Sexo Biológico</label>
-                <select value={dadosFormulario.registro.sexo_biologico} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, sexo_biologico: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1">
-                  <option value="Masculino">Masculino</option>
-                  <option value="Feminino">Feminino</option>
-                </select>
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-gray-600 font-medium">E-mail</label>
-                <input type="email" value={dadosFormulario.registro.email} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, email: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Telefone</label>
-                <input type="text" value={dadosFormulario.registro.telefone} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, telefone: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              
-              <div>
-                <label className="block text-gray-600 font-medium">CEP</label>
-                <input type="text" value={dadosFormulario.registro.cep} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, cep: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">UF</label>
-                <input type="text" value={dadosFormulario.registro.uf} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, uf: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Município</label>
-                <input type="text" value={dadosFormulario.registro.municipio} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, municipio: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Região</label>
-                <select value={dadosFormulario.registro.regiao} onChange={(e) => setDadosFormulario({ ...dadosFormulario, registro: { ...dadosFormulario.registro, regiao: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1">
-                  <option value="Sul">Sul</option>
-                  <option value="Sudeste">Sudeste</option>
-                  <option value="Centro-Oeste">Centro-Oeste</option>
-                  <option value="Nordeste">Nordeste</option>
-                  <option value="Norte">Norte</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* SEÇÃO 2: ANTROPOMETRIA */}
-          <div className="bg-gray-50 p-5 rounded-lg border border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-700 mb-4 border-b pb-2">2. Antropometria</h2>
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-sm">
-              <div>
-                <label className="block text-gray-600 font-medium">Peso (kg)</label>
-                <input type="number" step="0.1" required value={dadosFormulario.antropometria.peso} onChange={(e) => setDadosFormulario({ ...dadosFormulario, antropometria: { ...dadosFormulario.antropometria, peso: parseFloat(e.target.value) } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Altura (m)</label>
-                <input type="number" step="0.01" required value={dadosFormulario.antropometria.altura} onChange={(e) => setDadosFormulario({ ...dadosFormulario, antropometria: { ...dadosFormulario.antropometria, altura: parseFloat(e.target.value) } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">IMC (Auto)</label>
-                <input type="number" readOnly value={dadosFormulario.antropometria.imc} className="w-full border rounded-lg p-2.5 mt-1 bg-gray-200" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Tipo Sanguíneo</label>
-                <select value={dadosFormulario.antropometria.tipo_sanguineo} onChange={(e) => setDadosFormulario({ ...dadosFormulario, antropometria: { ...dadosFormulario.antropometria, tipo_sanguineo: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1">
-                  <option value="O">O</option>
-                  <option value="A">A</option>
-                  <option value="B">B</option>
-                  <option value="AB">AB</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Fator RH</label>
-                <select value={dadosFormulario.antropometria.fator_rh} onChange={(e) => setDadosFormulario({ ...dadosFormulario, antropometria: { ...dadosFormulario.antropometria, fator_rh: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1">
-                  <option value="+">Positivo (+)</option>
-                  <option value="-">Negativo (-)</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* SEÇÃO 3: ESTILO DE VIDA */}
-          <div className="bg-gray-50 p-5 rounded-lg border border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-700 mb-4 border-b pb-2">3. Estilo de Vida</h2>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-sm items-center">
-              <div className="flex items-center space-x-2">
-                <input type="checkbox" checked={dadosFormulario.estilo_de_vida.fumante} onChange={(e) => setDadosFormulario({ ...dadosFormulario, estilo_de_vida: { ...dadosFormulario.estilo_de_vida, fumante: e.target.checked } })} className="w-5 h-5" />
-                <label className="text-gray-700 font-medium">Paciente Fumante</label>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input type="checkbox" checked={dadosFormulario.estilo_de_vida.alcoolico} onChange={(e) => setDadosFormulario({ ...dadosFormulario, estilo_de_vida: { ...dadosFormulario.estilo_de_vida, alcoolico: e.target.checked } })} className="w-5 h-5" />
-                <label className="text-gray-700 font-medium">Consumo Alcoólico</label>
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Atividades Físicas</label>
-                <input type="text" value={dadosFormulario.estilo_de_vida.atividades_fisicas} onChange={(e) => setDadosFormulario({ ...dadosFormulario, estilo_de_vida: { ...dadosFormulario.estilo_de_vida, atividades_fisicas: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Ocupação / Profissão</label>
-                <input type="text" value={dadosFormulario.estilo_de_vida.ocupacao_profissional} onChange={(e) => setDadosFormulario({ ...dadosFormulario, estilo_de_vida: { ...dadosFormulario.estilo_de_vida, ocupacao_profissional: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-            </div>
-          </div>
-
-          {/* SEÇÃO 4: HISTÓRICO CLÍNICO E TRIAGEM */}
-          <div className="bg-gray-50 p-5 rounded-lg border border-gray-200">
-            <h2 className="text-lg font-semibold text-gray-700 mb-4 border-b pb-2">4. Histórico Clínico Geral</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-              <div className="flex space-x-6 mb-2">
-                <div className="flex items-center space-x-2">
-                  <input type="checkbox" checked={dadosFormulario.triagem.diabetes} onChange={(e) => setDadosFormulario({ ...dadosFormulario, triagem: { ...dadosFormulario.triagem, diabetes: e.target.checked } })} className="w-5 h-5" />
-                  <label className="text-red-700 font-bold">Portador de Diabetes</label>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <input type="checkbox" checked={dadosFormulario.triagem.grupo_de_risco} onChange={(e) => setDadosFormulario({ ...dadosFormulario, triagem: { ...dadosFormulario.triagem, grupo_de_risco: e.target.checked } })} className="w-5 h-5" />
-                  <label className="text-red-700 font-bold">Grupo de Risco</label>
-                </div>
-              </div>
-              <div></div> {/* Espaçador */}
-
-              <div>
-                <label className="block text-gray-600 font-medium">Histórico Familiar</label>
-                <input type="text" value={dadosFormulario.triagem.historico_familiar} onChange={(e) => setDadosFormulario({ ...dadosFormulario, triagem: { ...dadosFormulario.triagem, historico_familiar: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Doenças Genéticas</label>
-                <input type="text" value={dadosFormulario.triagem.doencas_geneticas} onChange={(e) => setDadosFormulario({ ...dadosFormulario, triagem: { ...dadosFormulario.triagem, doencas_geneticas: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-gray-600 font-medium">Histórico Clínico Geral</label>
-                <textarea value={dadosFormulario.triagem.historico_clinico_geral} onChange={(e) => setDadosFormulario({ ...dadosFormulario, triagem: { ...dadosFormulario.triagem, historico_clinico_geral: e.target.value } })} className="w-full border rounded-lg p-2.5 mt-1 h-16"></textarea>
-              </div>
-              
-              <div>
-                <label className="block text-gray-600 font-medium">Medicamentos em Uso (separar por vírgula)</label>
-                <input type="text" value={medicamentosInput} onChange={(e) => setMedicamentosInput(e.target.value)} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-gray-600 font-medium">Cirurgias Prévias (separar por vírgula)</label>
-                <input type="text" value={cirurgiasInput} onChange={(e) => setCirurgiasInput(e.target.value)} className="w-full border rounded-lg p-2.5 mt-1" />
-              </div>
-            </div>
-          </div>
-
-          {/* SEÇÃO 5: SINAIS VITAIS */}
-          <div className="bg-blue-50 p-5 rounded-lg border border-blue-200">
-            <h2 className="text-lg font-semibold text-blue-800 mb-4 border-b border-blue-200 pb-2">5. Sinais Vitais (Atendimento)</h2>
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 text-sm">
-              <div>
-                <label className="block text-blue-900 font-medium">Pressão Arterial</label>
-                <input type="text" required value={dadosFormulario.sinais_vitais.pressao_arterial} onChange={(e) => setDadosFormulario({ ...dadosFormulario, sinais_vitais: { ...dadosFormulario.sinais_vitais, pressao_arterial: e.target.value } })} className="w-full border-blue-300 rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-blue-900 font-medium">Temp. (°C)</label>
-                <input type="number" step="0.1" required value={dadosFormulario.sinais_vitais.temperatura_corporal} onChange={(e) => setDadosFormulario({ ...dadosFormulario, sinais_vitais: { ...dadosFormulario.sinais_vitais, temperatura_corporal: parseFloat(e.target.value) } })} className="w-full border-blue-300 rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-blue-900 font-medium">Sat. O2 (%)</label>
-                <input type="number" required value={dadosFormulario.sinais_vitais.saturacao_de_oxigenio} onChange={(e) => setDadosFormulario({ ...dadosFormulario, sinais_vitais: { ...dadosFormulario.sinais_vitais, saturacao_de_oxigenio: parseInt(e.target.value) } })} className="w-full border-blue-300 rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-blue-900 font-medium">Freq. Cardíaca</label>
-                <input type="number" required value={dadosFormulario.sinais_vitais.frequencia_cardiaca} onChange={(e) => setDadosFormulario({ ...dadosFormulario, sinais_vitais: { ...dadosFormulario.sinais_vitais, frequencia_cardiaca: parseInt(e.target.value) } })} className="w-full border-blue-300 rounded-lg p-2.5 mt-1" />
-              </div>
-              <div>
-                <label className="block text-blue-900 font-medium">Glicemia (mg/dL)</label>
-                <input type="number" required value={dadosFormulario.sinais_vitais.glicemia} onChange={(e) => setDadosFormulario({ ...dadosFormulario, sinais_vitais: { ...dadosFormulario.sinais_vitais, glicemia: parseInt(e.target.value) } })} className="w-full border-blue-300 rounded-lg p-2.5 mt-1" />
-              </div>
-            </div>
-          </div>
-
-          {/* SEÇÃO 6: SINTOMAS */}
-          <div className="bg-red-50 p-5 rounded-lg border border-red-200">
-            <h2 className="text-lg font-semibold text-red-800 mb-4 border-b border-red-200 pb-2">6. Motivo do Atendimento</h2>
-            <div className="space-y-4 text-sm">
-              <div>
-                <label className="block text-red-900 font-bold">Sintomas e Queixas Principais (separados por vírgula)</label>
-                <input type="text" required placeholder="Ex: Dor no peito intensa, Falta de ar, Sudorese" value={sintomasInput} onChange={(e) => setSintomasInput(e.target.value)} className="w-full border-red-300 rounded-lg p-3 mt-1 text-red-900 font-medium focus:ring-2 focus:ring-red-500 outline-none" />
-              </div>
-              <div>
-                <label className="block text-red-900 font-medium">Alergias Conhecidas (separadas por vírgula)</label>
-                <input type="text" placeholder="Ex: Penicilina, Dipirona, Iodo" value={alergiasInput} onChange={(e) => setAlergiasInput(e.target.value)} className="w-full border-red-300 rounded-lg p-2.5 mt-1" />
-              </div>
-            </div>
-          </div>
-
-          <button type="submit" disabled={carregando} className="w-full py-4 bg-blue-700 hover:bg-blue-800 text-white font-bold text-xl rounded-xl shadow-lg transition disabled:opacity-50">
-            {carregando ? 'Nini processando raciocínio clínico e IA...' : 'Executar Triagem Médica Final'}
+      <header className="sticky top-0 z-30 bg-barra text-white">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center gap-4 px-4 sm:px-6">
+          <p className="text-[20px] font-bold tracking-tight">Nini</p>
+          <p className="border-l border-white/25 pl-4 text-[15px] text-white/85">Registro de pacientes</p>
+          <button
+            type="button"
+            onClick={novoRegistro}
+            disabled={carregando}
+            className="ml-auto rounded-[4px] border border-white/30 px-3 py-1.5 text-[14px] font-medium hover:bg-white/10 disabled:opacity-40"
+          >
+            {resultado ? 'Novo registro' : 'Limpar'}
           </button>
-        </form>
+        </div>
+      </header>
 
-        {erro && (
-          <div className="p-4 bg-red-100 border-l-4 border-red-600 text-red-800 rounded-md mt-4 text-sm">
-            <strong>Erro na requisição:</strong> {erro}
-          </div>
-        )}
+      <div className="mx-auto grid max-w-[1440px] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)_360px] lg:items-start">
+        <div className="lg:sticky lg:top-[76px]">
+          <FaixaPaciente form={form} secoes={situacoes} />
+        </div>
 
-        {/* RESULTADO DA NINI */}
-        {resultado && (
-          <div className="mt-8 p-6 rounded-2xl border-2 border-gray-200 bg-white shadow-2xl space-y-5 transform animate-fade-in-up">
-            <div className="flex items-center justify-between border-b pb-4">
-              <div>
-                <h3 className="text-2xl font-black text-gray-800 uppercase tracking-tight">Parecer Diagnóstico — Nini</h3>
-                <p className="text-xs text-gray-400 mt-1 font-mono">Prontuário UUID: {resultado.paciente_id}</p>
+        <main id="registro" className="min-w-0">
+          <div ref={problemaRef} tabIndex={-1} className="scroll-mt-20 outline-none">
+            {temProblema && (
+              <div role="alert" className="mb-5 rounded-[4px] border-2 border-critico bg-white px-5 py-4">
+                <h2 className="text-[17px] font-semibold text-critico">Não foi possível registrar</h2>
+                {listaDeErros.length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {listaDeErros.map(([campo, mensagem]) => (
+                      <li key={campo}>
+                        <button type="button" onClick={() => irParaCampo(campo)} className="text-left font-medium text-critico underline underline-offset-2">
+                          {ROTULOS[campo] ?? campo}: {mensagem}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {erroGeral && <p className="mt-2">{erroGeral}</p>}
               </div>
-              <span className={`px-6 py-2.5 text-lg font-black rounded-xl uppercase tracking-wider ${getCorBadge(resultado.triage_result.manchester_cor)}`}>
-                Manchester: {resultado.triage_result.manchester_cor}
-              </span>
+            )}
+          </div>
+
+          <div className="rounded-[6px] border border-linha bg-painel">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-linha px-5 py-4 sm:px-6">
+              <h1 className="text-[22px] font-semibold">Registro do paciente</h1>
+              {import.meta.env.DEV && !bloqueado && (
+                <button
+                  type="button"
+                  onClick={() => { setForm(PACIENTE_EXEMPLO); setErros({}); }}
+                  className="text-[13.5px] font-medium text-acao underline underline-offset-2"
+                >
+                  Usar paciente de exemplo
+                </button>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-gray-50 p-5 rounded-xl border border-gray-200">
-                <strong className="text-gray-800 text-sm uppercase tracking-wider flex items-center mb-2">
-                   Resumo Clínico
-                </strong>
-                <p className="text-gray-700 text-sm leading-relaxed">
-                  {resultado.triage_result.resumo_clinico}
-                </p>
-              </div>
+            <form id="triagem" ref={formRef} onSubmit={enviar} onKeyDown={atalho}>
+              <fieldset disabled={bloqueado}>
+                <legend className="sr-only">Dados do paciente</legend>
 
-              <div className="bg-blue-50 p-5 rounded-xl border border-blue-200">
-                <strong className="text-blue-900 text-sm uppercase tracking-wider flex items-center mb-2">
-                   Conduta Recomendada
-                </strong>
-                <p className="text-blue-800 text-sm leading-relaxed font-medium">
-                  {resultado.triage_result.acao_recomendada}
-                </p>
-              </div>
+                <Secao id="sec-sinais" titulo="Sinais vitais" situacao={situacaoDe('sec-sinais')}>
+                  <div className="grid gap-x-4 gap-y-1 sm:grid-cols-3 xl:grid-cols-[1.4fr_1fr_1fr_1fr_1.2fr]">
+                    <SinalVital
+                      id="pressao_arterial" rotulo="Pressão arterial" unidade="mmHg" placeholder="120/80"
+                      inputMode="numeric" pattern="\d{2,3}/\d{2,3}" title="Sistólica/diastólica, ex.: 120/80"
+                      value={form.pressao_arterial} onChange={(e) => atualizar('pressao_arterial', e.target.value)}
+                      avaliacao={avaliarPa(form.pressao_arterial)} erro={erros.pressao_arterial}
+                    />
+                    <SinalVital
+                      id="frequencia_cardiaca" rotulo="Freq. cardíaca" unidade="bpm"
+                      type="number" min={20} max={250}
+                      value={form.frequencia_cardiaca} onChange={(e) => atualizar('frequencia_cardiaca', e.target.value)}
+                      avaliacao={avaliarFc(form.frequencia_cardiaca)} erro={erros.frequencia_cardiaca}
+                    />
+                    <SinalVital
+                      id="saturacao_de_oxigenio" rotulo="Saturação O₂" unidade="%"
+                      type="number" min={0} max={100}
+                      value={form.saturacao_de_oxigenio} onChange={(e) => atualizar('saturacao_de_oxigenio', e.target.value)}
+                      avaliacao={avaliarSpo2(form.saturacao_de_oxigenio)} erro={erros.saturacao_de_oxigenio}
+                    />
+                    <SinalVital
+                      id="temperatura_corporal" rotulo="Temperatura" unidade="°C"
+                      type="number" step="0.1" min={30} max={45}
+                      value={form.temperatura_corporal} onChange={(e) => atualizar('temperatura_corporal', e.target.value)}
+                      avaliacao={avaliarTemperatura(form.temperatura_corporal)} erro={erros.temperatura_corporal}
+                    />
+                    <SinalVital
+                      id="glicemia" rotulo="Glicemia" unidade="mg/dL"
+                      type="number" min={10} max={1000}
+                      value={form.glicemia} onChange={(e) => atualizar('glicemia', e.target.value)}
+                      avaliacao={avaliarGlicemia(form.glicemia)} erro={erros.glicemia}
+                    />
+                  </div>
+                </Secao>
+
+                <Secao id="sec-queixa" titulo="Queixa" situacao={situacaoDe('sec-queixa')}>
+                  <Campo id="sintomas" rotulo="Queixas e sintomas" obrigatorio erro={erros.sintomas} dica="Separe por vírgula. Ex.: dor no peito, falta de ar, sudorese">
+                    <textarea {...texto('sintomas')} required rows={3} />
+                  </Campo>
+                  <Campo id="alergias" rotulo="Alergias" dica="Separe por vírgula. Deixe em branco se não houver.">
+                    <input {...texto('alergias')} />
+                  </Campo>
+                </Secao>
+
+                <Secao id="sec-paciente" titulo="Identificação" situacao={situacaoDe('sec-paciente')}>
+                  <div className="grid gap-4 sm:grid-cols-6">
+                    <Campo id="nome_completo" rotulo="Nome completo" obrigatorio erro={erros.nome_completo} className="sm:col-span-4">
+                      <input {...texto('nome_completo')} required autoComplete="off" />
+                    </Campo>
+                    <Campo id="data_de_nascimento" rotulo="Nascimento" obrigatorio erro={erros.data_de_nascimento} className="sm:col-span-2">
+                      <input {...texto('data_de_nascimento')} type="date" required />
+                    </Campo>
+                    <Campo id="nome_social" rotulo="Nome social" className="sm:col-span-4">
+                      <input {...texto('nome_social')} />
+                    </Campo>
+                    <Campo id="sexo_biologico" rotulo="Sexo biológico" className="sm:col-span-2">
+                      <select {...texto('sexo_biologico')}>
+                        <option>Masculino</option>
+                        <option>Feminino</option>
+                      </select>
+                    </Campo>
+                    <Campo id="cpf" rotulo="CPF" obrigatorio erro={erros.cpf} dica="11 números" className="sm:col-span-2">
+                      <input {...texto('cpf')} required inputMode="numeric" pattern="\d{11}" maxLength={11} title="11 números, sem pontos nem traço" />
+                    </Campo>
+                    <Campo id="rg" rotulo="RG" erro={erros.rg} className="sm:col-span-2">
+                      <input {...texto('rg')} />
+                    </Campo>
+                    <Campo id="etnia" rotulo="Raça/cor" className="sm:col-span-2">
+                      <select {...texto('etnia')}>
+                        <option>Não informada</option>
+                        <option>Branca</option>
+                        <option>Preta</option>
+                        <option>Parda</option>
+                        <option>Amarela</option>
+                        <option>Indígena</option>
+                      </select>
+                    </Campo>
+                    <Campo id="telefone" rotulo="Telefone" erro={erros.telefone} className="sm:col-span-3">
+                      <input {...texto('telefone')} type="tel" inputMode="tel" />
+                    </Campo>
+                    <Campo id="email" rotulo="E-mail" erro={erros.email} className="sm:col-span-3">
+                      <input {...texto('email')} type="email" />
+                    </Campo>
+                    <Campo id="cep" rotulo="CEP" erro={erros.cep} className="sm:col-span-2">
+                      <input {...texto('cep')} inputMode="numeric" maxLength={8} />
+                    </Campo>
+                    <Campo id="municipio" rotulo="Município" erro={erros.municipio} className="sm:col-span-2">
+                      <input {...texto('municipio')} />
+                    </Campo>
+                    <Campo id="uf" rotulo="UF" erro={erros.uf} className="sm:col-span-1">
+                      <input {...texto('uf')} maxLength={2} pattern="[A-Za-z]{2}" title="Sigla do estado, ex.: PR" />
+                    </Campo>
+                    <Campo id="regiao" rotulo="Região" className="sm:col-span-1">
+                      <select {...texto('regiao')}>
+                        <option>Sul</option>
+                        <option>Sudeste</option>
+                        <option>Centro-Oeste</option>
+                        <option>Nordeste</option>
+                        <option>Norte</option>
+                      </select>
+                    </Campo>
+                  </div>
+                </Secao>
+
+                <Secao id="sec-historico" titulo="Histórico clínico" situacao={situacaoDe('sec-historico')}>
+                  <div className="flex flex-wrap gap-x-6 gap-y-2">
+                    <label className="flex items-center gap-2.5"><input {...marcacao('diabetes')} /> Diabetes</label>
+                    <label className="flex items-center gap-2.5"><input {...marcacao('grupo_de_risco')} /> Grupo de risco</label>
+                  </div>
+                  <Campo id="historico_clinico_geral" rotulo="Doenças e condições">
+                    <textarea {...texto('historico_clinico_geral')} rows={2} />
+                  </Campo>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Campo id="medicamentos" rotulo="Medicamentos em uso" dica="Separe por vírgula">
+                      <input {...texto('medicamentos')} />
+                    </Campo>
+                    <Campo id="cirurgias" rotulo="Cirurgias anteriores" dica="Separe por vírgula">
+                      <input {...texto('cirurgias')} />
+                    </Campo>
+                    <Campo id="historico_familiar" rotulo="Histórico familiar">
+                      <input {...texto('historico_familiar')} />
+                    </Campo>
+                    <Campo id="doencas_geneticas" rotulo="Doenças genéticas">
+                      <input {...texto('doencas_geneticas')} />
+                    </Campo>
+                    <Campo id="status_vacinal" rotulo="Vacinação">
+                      <input {...texto('status_vacinal')} />
+                    </Campo>
+                    <Campo id="historico_de_viagens_recente" rotulo="Viagens recentes">
+                      <input {...texto('historico_de_viagens_recente')} />
+                    </Campo>
+                  </div>
+                </Secao>
+
+                <Secao id="sec-corpo" titulo="Corpo e hábitos" situacao={situacaoDe('sec-corpo')}>
+                  <div className="grid gap-4 sm:grid-cols-5">
+                    <Campo id="peso" rotulo="Peso (kg)" obrigatorio erro={erros.peso}>
+                      <input {...texto('peso')} type="number" step="0.1" min={1} max={400} required />
+                    </Campo>
+                    <Campo id="altura" rotulo="Altura (m)" obrigatorio erro={erros.altura}>
+                      <input {...texto('altura')} type="number" step="0.01" min={0.3} max={2.5} required />
+                    </Campo>
+                    <div>
+                      <p className="text-[13.5px] font-semibold">IMC</p>
+                      <p className="mt-1 flex min-h-10 items-center text-[17px] font-semibold tabular-nums" aria-live="polite">
+                        {imc ? imc.toLocaleString('pt-BR') : <span className="text-[14px] font-normal text-tinta-suave">Calculado</span>}
+                      </p>
+                    </div>
+                    <Campo id="tipo_sanguineo" rotulo="Tipo sanguíneo">
+                      <select {...texto('tipo_sanguineo')}>
+                        <option>O</option>
+                        <option>A</option>
+                        <option>B</option>
+                        <option>AB</option>
+                      </select>
+                    </Campo>
+                    <Campo id="fator_rh" rotulo="Fator Rh">
+                      <select {...texto('fator_rh')}>
+                        <option value="+">Positivo</option>
+                        <option value="-">Negativo</option>
+                      </select>
+                    </Campo>
+                  </div>
+                  <div className="flex flex-wrap gap-x-6 gap-y-2">
+                    <label className="flex items-center gap-2.5"><input {...marcacao('fumante')} /> Fumante</label>
+                    <label className="flex items-center gap-2.5"><input {...marcacao('alcoolico')} /> Consome álcool</label>
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Campo id="atividades_fisicas" rotulo="Atividade física">
+                      <input {...texto('atividades_fisicas')} />
+                    </Campo>
+                    <Campo id="ocupacao_profissional" rotulo="Ocupação">
+                      <input {...texto('ocupacao_profissional')} />
+                    </Campo>
+                    <Campo id="habitos_alimentares" rotulo="Alimentação">
+                      <input {...texto('habitos_alimentares')} />
+                    </Campo>
+                    <Campo id="dados_demograficos" rotulo="Com quem mora">
+                      <input {...texto('dados_demograficos')} />
+                    </Campo>
+                  </div>
+                </Secao>
+              </fieldset>
+            </form>
+          </div>
+        </main>
+
+        <aside aria-label="Nini" className="lg:sticky lg:top-[76px]">
+          <div ref={painelRef} tabIndex={-1} aria-live="polite" className="rounded-[6px] border border-linha bg-painel outline-none">
+            <div className="flex items-center gap-2 border-b border-linha px-5 py-3">
+              <span className={`size-2 rounded-full ${carregando ? 'animate-pulse bg-acao' : resultado ? 'bg-ok' : 'bg-linha-forte'}`} aria-hidden="true" />
+              <p className="text-[14px] font-semibold">Nini</p>
+              <p className="ml-auto text-[13px] text-tinta-suave">
+                {carregando ? 'Analisando' : resultado ? 'Parecer pronto' : 'Aguardando registro'}
+              </p>
+            </div>
+
+            <div className="max-h-[calc(100vh-170px)] overflow-y-auto px-5 py-4">
+              {resultado ? (
+                <Resultado resultado={resultado} achados={achados} />
+              ) : carregando ? (
+                <div className="space-y-4">
+                  <div>
+                    <p className="text-[13px] font-semibold text-tinta-suave">Tempo decorrido</p>
+                    <p className="text-[32px] font-semibold leading-tight tabular-nums">{formatarTempo(segundos)}</p>
+                    <p className="text-[13.5px] text-tinta-suave">Costuma levar de 12 a 15 minutos. Mantenha esta página aberta.</p>
+                  </div>
+                  <ol className="space-y-2 border-t border-linha pt-3">
+                    {ETAPAS.map((etapa) => (
+                      <li key={etapa.nome} className="flex gap-3 text-[14px]">
+                        <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-linha-forte" aria-hidden="true" />
+                        <span className="flex-1">{etapa.nome}</span>
+                        <span className="text-tinta-suave">{etapa.media}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-[13.5px] font-semibold text-tinta-suave">Achados nos sinais vitais</h2>
+                    {achados.length ? (
+                      <ul className="mt-2 space-y-1.5">
+                        {achados.map((a) => (
+                          <li key={a.campo}>
+                            <button
+                              type="button"
+                              onClick={() => irParaCampo(a.campo)}
+                              className={`flex w-full items-baseline gap-2 rounded-[4px] border-l-4 px-3 py-2 text-left hover:brightness-[0.97] ${
+                                a.avaliacao.nivel === 'critico' ? 'border-critico bg-critico-clara' : 'border-atencao bg-atencao-clara'
+                              }`}
+                            >
+                              <span className="flex-1 text-[14px] font-semibold">{a.avaliacao.texto}</span>
+                              <span className="text-[13.5px] tabular-nums text-tinta-suave">{a.valor}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-1 text-[14px] text-tinta-suave">Nenhum valor fora da faixa até agora.</p>
+                    )}
+                  </div>
+                  <p className="border-t border-linha pt-3 text-[13.5px] text-tinta-suave">
+                    Ao registrar, o prontuário é salvo e a Nini gera o diagnóstico preditivo inicial para avaliação médica.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-linha px-5 py-4">
+              {resultado ? (
+                <button type="button" onClick={novoRegistro} className="min-h-11 w-full rounded-[4px] border border-acao font-semibold text-acao hover:bg-acao-clara">
+                  Registrar novo paciente
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="submit"
+                    form="triagem"
+                    disabled={carregando}
+                    className="min-h-11 w-full rounded-[4px] bg-acao font-semibold text-white hover:bg-acao-escura disabled:bg-linha-forte"
+                  >
+                    {carregando ? 'Registrando…' : 'Registrar'}
+                  </button>
+                  <p className="mt-2 text-center text-[12.5px] text-tinta-suave">
+                    {totalFaltando > 0 ? `${totalFaltando === 1 ? 'Falta 1 campo obrigatório' : `Faltam ${totalFaltando} campos obrigatórios`}. ` : ''}
+                    Atalho: Ctrl + Enter
+                  </p>
+                </>
+              )}
             </div>
           </div>
-        )}
+        </aside>
       </div>
     </div>
   );
-};
-
-export default ComponenteTriagem;
+}

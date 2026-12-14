@@ -10,10 +10,10 @@ class RegistroPaciente(BaseModel):
   nome_social: Optional[str] = None
   cpf:str = Field(..., pattern=r"^\d{11}$")
   rg:str
-  data_de_nascimento:str
+  data_de_nascimento: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
   sexo_biologico:str
   etnia:str
-  email: EmailStr
+  email: Optional[EmailStr] = None
   telefone: str
   cep: str
   complemento_cep: Optional[str] = None

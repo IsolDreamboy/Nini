@@ -2,20 +2,31 @@ import os
 import json
 import time
 import asyncio
-from pydantic import BaseModel, Field
+from typing import Literal
+from pydantic import BaseModel, Field, field_validator
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
 #outros agentes
-
+from app.services.sinais_vitais import calcular_idade, avaliar_sinais_vitais, aplicar_piso
 from app.agents.Agente_a import agente_a
 from app.agents.Agente_b import agente_b
 from app.agents.judge import mesclar_analises
 
 class TriageResult(BaseModel):
-    manchester_cor: str = Field(description="Cor do Protocolo de Manchester(Vermelho, Laranja, Amarelo, Verde ou Azul)")
+    manchester_cor: Literal["Vermelho", "Laranja", "Amarelo", "Verde", "Azul"] = Field(description="Cor do Protocolo de Manchester")
     pontuacao_de_risco: float = Field(description="Pontuação de risco de 0.0 a 1.0")
     resumo_clinico: str = Field(description= "Resumo clínico final consubstanciado")
-    acao_recomendada: str = Field(description="Conduta médica recomendada (ex: Encaminhamento para Sala Vermelha)")
+    acao_recomendada: str = Field(description="Prioridade e encaminhamento da triagem, exames iniciais e pontos para o médico avaliar. Sem prescrever tratamento.")
+
+    @field_validator("pontuacao_de_risco")
+    @classmethod
+    def normalizar_pontuacao(cls, valor: float) -> float:
+        # Modelos pequenos às vezes respondem em escala 0–10 ou 0–100: converte para 0–1
+        if valor > 10:
+            valor = valor / 100
+        elif valor > 1:
+            valor = valor / 10
+        return round(min(max(valor, 0.0), 1.0), 2)
 
 llm = ChatOllama(
     model=os.getenv("MODEL_NINI", "gemma3:4b"),
@@ -39,6 +50,13 @@ async def run_nini_triage(prontuario: dict, paciente_id: str = None) -> TriageRe
     4. Nini gera a decisão clínica final formatada.
     """
 
+    prontuario = {
+        **prontuario,
+        "dados_calculados_pelo_sistema": {
+            "idade": calcular_idade(prontuario["registro"]["data_de_nascimento"]),
+            "alertas_sinais_vitais": avaliar_sinais_vitais(prontuario["sinais_vitais"]),
+        },
+    }
     # O padrão, usar quando tiver mais RAM/GPU (carrega os dois modelos ao mesmo tempo)
     # diagnostico_a, diagnostico_b = await asyncio.gather(
     #     agente_a(prontuario),
@@ -73,6 +91,8 @@ async def run_nini_triage(prontuario: dict, paciente_id: str = None) -> TriageRe
         1. **Rigor Técnico:** Mantenha precisão científica impecável na fundamentação dos sinais vitais e achados clínicos.
         2. **Empatia e Gentileza:** Redija o resumo clínico e a ação recomendada utilizando linguagem humanizada, acolhedora e respeitosa, priorizando a segurança e o conforto do paciente.
         3. **Clareza Institucional:** O parecer deve ser perfeitamente compreensível para a equipe de enfermagem/médica e transmitir serenidade quanto aos procedimentos indicados.
+        4. **Dados do Sistema:** O campo "dados_calculados_pelo_sistema" foi calculado pelo sistema e está correto: use a idade e os alertas de sinais vitais de lá, sem recalcular.
+        5. **Escopo da Triagem:** Você classifica o risco; não prescreve tratamento. Não recomende medicamentos, doses ou procedimentos terapêuticos (ex.: antibióticos, vasopressores). A ação recomendada se limita à prioridade de atendimento, encaminhamento, exames iniciais e pontos para o médico avaliar.
 
         --- PARECER CONSOLIDADO DO AGENTE JUIZ ---
         {diagnostico_juiz}"""
@@ -83,6 +103,14 @@ async def run_nini_triage(prontuario: dict, paciente_id: str = None) -> TriageRe
     t = time.perf_counter()
     resultado_final = await nini_final_agent.ainvoke([SystemMessage(content=system_prompt), mensagem_usuario])
     print(f"\n===== NINI ({time.perf_counter() - t:.0f}s) =====\n{resultado_final}", flush=True)
+
+    # Piso de segurança: a cor nunca fica abaixo do que os sinais vitais exigem
+    alertas = prontuario["dados_calculados_pelo_sistema"]["alertas_sinais_vitais"]
+    cor_final, subiu = aplicar_piso(resultado_final.manchester_cor, alertas)
+    if subiu:
+        print(f">>> Piso de segurança: cor da IA '{resultado_final.manchester_cor}' elevada para '{cor_final}'", flush=True)
+        resultado_final.acao_recomendada += f" [Cor elevada de '{resultado_final.manchester_cor}' para '{cor_final}' pelo piso de segurança dos sinais vitais.]"
+    resultado_final.manchester_cor = cor_final
     print(f"\n>>> Triagem concluída em {time.perf_counter() - inicio:.0f}s\n", flush=True)
 
     return resultado_final

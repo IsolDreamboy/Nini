@@ -1,1 +1,59 @@
 @import "tailwindcss";
+
+/* Estação de trabalho clínica: tudo numa tela, alta densidade, uma cor de ação.
+   Referências: console de três painéis de prontuários clínicos, prontuário de ambulância
+   em uma página só, e "evidência ligada" das ferramentas de IA clínica. */
+@theme {
+  --font-sans: "IBM Plex Sans", "Segoe UI", Arial, sans-serif;
+
+  --color-moldura: #eef1f4;     /* fundo da aplicação */
+  --color-painel: #ffffff;
+  --color-linha: #d5dbe1;
+  --color-linha-forte: #8a96a3;
+  --color-tinta: #17212b;
+  --color-tinta-suave: #5b6876;
+  --color-barra: #14202c;       /* barra superior */
+  --color-acao: #1d5fd6;        /* única cor de ação */
+  --color-acao-escura: #164aa8;
+  --color-acao-clara: #e8f0fd;
+  --color-ok: #1b7f4b;
+  --color-ok-clara: #e6f4ec;
+  --color-atencao: #a35200;
+  --color-atencao-clara: #fff3e2;
+  --color-critico: #c42b1c;
+  --color-critico-clara: #fdecea;
+  --color-destaque: #ffd24d;
+
+  --color-risco-vermelho: #d5281b;
+  --color-risco-laranja: #ed8b00;
+  --color-risco-amarelo: #ffd23f;
+  --color-risco-verde: #007f3b;
+  --color-risco-azul: #005eb8;
+}
+
+@layer base {
+  body {
+    @apply bg-moldura font-sans text-[15px] leading-snug text-tinta antialiased;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-destaque);
+    outline-offset: 1px;
+  }
+  fieldset:disabled input,
+  fieldset:disabled select,
+  fieldset:disabled textarea {
+    @apply border-transparent bg-moldura text-tinta;
+  }
+}
+
+/* Destaque rápido no campo quando o profissional clica num achado do painel da Nini */
+@keyframes destaque {
+  0% { box-shadow: 0 0 0 4px var(--color-destaque); }
+  100% { box-shadow: 0 0 0 4px transparent; }
+}
+.destacar {
+  animation: destaque 1.8s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .destacar { animation: none; box-shadow: 0 0 0 4px var(--color-destaque); }
+}

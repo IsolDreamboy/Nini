@@ -23,7 +23,7 @@ class ProntuarioDB(Base):
     data_de_nascimento = Column(String, nullable=False)
     sexo_biologico = Column(String, nullable=False)
     etnia = Column(String, nullable=False)
-    email = Column(String, nullable=False)
+    email = Column(String, nullable=True)
     telefone = Column(String, nullable=False)
     cep = Column(String, nullable=False)
     complemento_cep = Column(String, nullable=True)
